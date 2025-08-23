@@ -1,0 +1,5 @@
+# Ignore compiled executable
+canctl
+
+# Ignore object files
+*.o
