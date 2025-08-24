@@ -14,6 +14,9 @@
 #include <linux/can.h>
 #include <linux/can/raw.h>
 
+void do_tx(int sock);
+void do_rx(int sock);
+
 
 
 int main(int argc, char* argv[]) {
@@ -87,9 +90,49 @@ int main(int argc, char* argv[]) {
 
     printf("Socket has been successfully created and bound to interface: %s\n", interface_name);
 
+    if (strcasecmp(interface_mode, "tx") == 0){
+        do_rx(1);
+    }
+    else if (strcasecmp(interface_mode, "rx") == 0) {
+        do_rx(2);
+    }
+
     close(sockfd);
 
     return EXIT_SUCCESS;
     
 
 }
+
+void do_tx(int sockfd) {
+    int sock = NULL;
+}
+void do_rx(int sockfd) {
+
+    struct can_frame frame;
+    int num_bytes_read;
+
+    printf("Listening for CAN frames...\n");
+
+    while (1) {
+        num_bytes_read = read(sockfd, &frame, sizeof(frame));
+
+        if (num_bytes_read < 0) {
+            perror("read error.\n");
+            break;
+        }
+
+        if (num_bytes_read < sizeof(frame)) {
+            fprintf(stderr, "Incomplete CAN frame received.\n");
+            continue;
+        }
+
+        printf("  ID: 0x%03X  [%d]  ", frame.can_id, frame.can_dlc);
+
+        for (int i = 0; i < frame.can_dlc; i++) {
+            printf("%02X ", frame.data[i]);
+        }
+        printf("\n");
+    }
+
+}    
