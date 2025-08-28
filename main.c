@@ -15,14 +15,22 @@
 #include <linux/can.h>
 #include <linux/can/raw.h>
 
+// prototyping
 void do_tx(int sock, long id, unsigned char* data, int bytes_parsed);
 void do_rx(int sock);
+int init_can_socket(const char* interf_name);
+int init_can_filters(int sockfd, long can_id, long can_mask);
 
 int main(int argc, char* argv[]) {
 
     char* interface_name = NULL;
     char* interface_mode = NULL;
     char* interface_data = NULL;
+    char* filter = NULL;
+    char* filter_id_str = NULL;
+    char* filter_mask_str = NULL;
+    long filter_id;
+    long filter_mask;
     long interface_id;
     unsigned char data[8] = {0};
     int opt;
@@ -37,10 +45,11 @@ int main(int argc, char* argv[]) {
         {"mode", required_argument, NULL, 'm'},
         {"id", required_argument, NULL, 'I'},
         {"data", required_argument, NULL, 'd'},
+        {"filter", required_argument, NULL, 'f'},
         {0, 0, 0, 0}
     };
 
-    while ((opt = getopt_long(argc, argv, "i:m:I:d:", cli_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "i:m:I:d:f:", cli_opts, NULL)) != -1) {
 
         switch (opt) {
 
@@ -59,10 +68,9 @@ int main(int argc, char* argv[]) {
 
             case 'I':
                 interface_id = strtol(optarg, &endptr, 16);
-                if (errno == 0 && *endptr == '\0') {
-                    printf("Conversion Successful\n");
-                } else {
+                if (errno != 0 && *endptr != '\0') {
                     perror("Conversion of ID was unsuccessful.\n");
+                    exit(EXIT_FAILURE);
                 }
                 break;
 
@@ -97,8 +105,39 @@ int main(int argc, char* argv[]) {
                 }
                 break;
 
+            case 'f':
+                filter = optarg;
+
+                filter_id_str = strtok(optarg, ":");
+                if (filter_id_str == NULL) {
+                    fprintf(stderr, "Error: Malformed filter. Missing ID.\n");
+                    exit(EXIT_FAILURE);
+                }
+
+                filter_mask_str = strtok(NULL, ":");
+                if (filter_mask_str == NULL) {
+                    fprintf(stderr, "Error: Malformed filter. Missing Mask.\n");
+                    exit(EXIT_FAILURE);
+                } 
+
+                errno = 0;
+                filter_id = strtol(filter_id_str, &endptr, 16);
+                if (errno != 0 || *endptr != '\0') {
+                    perror("Error: Invalid hexadecimal value for filter ID.\n");
+                    exit(EXIT_FAILURE);
+                }
+
+
+                errno = 0;
+                filter_mask = strtol(filter_mask_str, &endptr, 16);
+                if (errno != 0 || *endptr != '\0') {
+                    perror("Error: Invalid hexadecimal value for filter mask.\n");
+                    exit(EXIT_FAILURE);
+                }
+                break;
+
             default:
-                fprintf(stderr, "Usage: %s -i <interface> -m <mode> -I <id> -d <data> \n", argv[0]);
+                fprintf(stderr, "Usage: %s -i <interface> -m <mode> -I <id> -d <data> -f <filter>\n", argv[0]);
                 exit(EXIT_FAILURE);
         }
     }
@@ -113,41 +152,22 @@ int main(int argc, char* argv[]) {
         exit(EXIT_FAILURE);
     }
 
-    // printf("%s", interface_name);
-    // printf("%s", interface_mode);
 
-    int sockfd = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+    int sockfd = init_can_socket(interface_name);
     if (sockfd < 0) {
-        perror("Error creating socket");
         return EXIT_FAILURE;
     }
-
-    struct ifreq ifr;
-    strcpy(ifr.ifr_name, interface_name);
-
-    if (ioctl(sockfd, SIOCGIFINDEX, &ifr) < 0) {
-        perror("ioctl error");
-        return EXIT_FAILURE;
-    }
-
-    struct sockaddr_can address;
-    address.can_family = AF_CAN;
-
-    // set CAN interface index
-    address.can_ifindex = ifr.ifr_ifindex;
-
-    //bind the socket to the given (via input) interface
-    if (bind(sockfd, (struct sockaddr *)&address, sizeof(address)) < 0) {
-        perror("bind error");
-        return EXIT_FAILURE;
-    }
-
-    printf("Socket has been successfully created and bound to interface: %s\n", interface_name);
 
     if (strcasecmp(interface_mode, "tx") == 0){
         do_tx(sockfd, interface_id, data, bytes_parsed);
     }
     else if (strcasecmp(interface_mode, "rx") == 0) {
+        if (filter != NULL) {
+            if (init_can_filters(sockfd, filter_id, filter_mask) != 0) {
+                close(sockfd);
+                return EXIT_FAILURE;
+            }
+        }
         do_rx(sockfd);
     }
 
@@ -205,3 +225,51 @@ void do_rx(int sockfd) {
     }
 
 }    
+
+int init_can_socket(const char* interf_name){
+
+    int sockfd;
+    struct ifreq ifr;
+    struct sockaddr_can address;
+
+    // create socket
+    if ((sockfd = socket(PF_CAN, SOCK_RAW, CAN_RAW)) < 0) {
+        perror("Error creating socket");
+        return -1;
+    }
+
+    // obtain interface index
+    strcpy(ifr.ifr_name, interf_name);
+    if (ioctl(sockfd, SIOCGIFINDEX, &ifr) < 0) {
+        perror("ioctl error");
+        close(sockfd); // socket is cleaned up upon failure
+        return -1;
+    }
+
+    // bind the socket to the given (via input) interface
+    address.can_family = AF_CAN;
+    address.can_ifindex = ifr.ifr_ifindex;
+    if (bind(sockfd, (struct sockaddr *)&address, sizeof(address)) < 0) {
+        perror("bind error");
+        close(sockfd);
+        return -1;
+    }
+
+    printf("Socket has been successfully created and bound to interface: %s\n", interf_name);
+    return sockfd;
+    }
+
+    int init_can_filters(int sockfd, long can_id, long can_mask) {
+
+        struct can_filter can_filter;
+
+        can_filter.can_id = can_id;
+        can_filter.can_mask = can_mask;
+
+        if (setsockopt(sockfd, SOL_CAN_RAW, CAN_RAW_FILTER, &can_filter, sizeof(can_filter)) < 0) {
+            perror("setsockopt failed\n");
+            return -1;
+        }
+
+        return 0;
+    }
