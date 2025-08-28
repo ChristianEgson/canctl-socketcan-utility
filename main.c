@@ -11,13 +11,14 @@
 #include <net/if.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #include <linux/can.h>
 #include <linux/can/raw.h>
 
 // prototyping
 void do_tx(int sock, long id, unsigned char* data, int bytes_parsed);
-void do_rx(int sock);
+void do_rx(int sock, const char* ifname);
 int init_can_socket(const char* interf_name);
 int init_can_filters(int sockfd, long can_id, long can_mask);
 
@@ -168,7 +169,7 @@ int main(int argc, char* argv[]) {
                 return EXIT_FAILURE;
             }
         }
-        do_rx(sockfd);
+        do_rx(sockfd, interface_name);
     }
 
     close(sockfd);
@@ -196,15 +197,31 @@ void do_tx(int sockfd, long id, unsigned char* data, int bytes_parsed) {
         }
 
 }
-void do_rx(int sockfd) {
+void do_rx(int sockfd, const char* ifname) {
 
     struct can_frame frame;
+    struct msghdr msg;
+    struct iovec iov;
     int num_bytes_read;
+    char ctrl_buffer[CMSG_SPACE(sizeof(struct timeval))];
+
+    iov.iov_base = &frame;
+    iov.iov_len = sizeof(frame);
+
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = ctrl_buffer;
+    msg.msg_controllen = sizeof(ctrl_buffer);
+    msg.msg_name = NULL;
+    msg.msg_namelen = 0;
 
     printf("Listening for CAN frames...\n");
 
     while (1) {
-        num_bytes_read = read(sockfd, &frame, sizeof(frame));
+
+        msg.msg_controllen = sizeof(ctrl_buffer);
+        
+        num_bytes_read = recvmsg(sockfd, &msg, 0);
 
         if (num_bytes_read < 0) {
             perror("read error.\n");
@@ -222,9 +239,23 @@ void do_rx(int sockfd) {
             printf("%02X ", frame.data[i]);
         }
         printf("\n");
-    }
 
-}    
+
+        // Process control messages for timestamp
+        struct timeval tv = {0}; // Default to zero
+        for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+            if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SO_TIMESTAMPING) {
+                tv = *(struct timeval *)CMSG_DATA(cmsg);
+                break; 
+            }
+        }
+        printf("(%ld.%06ld) %s %03X#", tv.tv_sec, tv.tv_usec, ifname, frame.can_id);
+        for (int i = 0; i < frame.can_dlc; i++) {
+            printf("%02X", frame.data[i]);
+        }
+        printf("\n");
+    }
+}
 
 int init_can_socket(const char* interf_name){
 
@@ -253,6 +284,12 @@ int init_can_socket(const char* interf_name){
         perror("bind error");
         close(sockfd);
         return -1;
+    }
+    int z = 1;
+    if (setsockopt(sockfd, SOL_SOCKET, SO_TIMESTAMPING, &z, sizeof(z)) == -1) {
+        perror("setsockopt SO_TIMESTAMPING");
+        close(sockfd);
+        return 1;
     }
 
     printf("Socket has been successfully created and bound to interface: %s\n", interf_name);
