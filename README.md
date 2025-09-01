@@ -28,6 +28,7 @@ It provides an integrated toolchain for interface management, packet transmissio
 
 ## Build and Installation
 
+```bash
 # Clone the repository
 git clone https://github.com/yourusername/canctl-socketcan-utility.git
 cd canctl-socketcan-utility
@@ -37,11 +38,13 @@ make
 
 # Install (optional, requires root privileges)
 sudo make install
+````
 
 ---
 
 ## Usage Examples
 
+```bash
 # List available CAN interfaces
 ./canctl list
 
@@ -53,11 +56,13 @@ sudo make install
 
 # Receive frames with timestamping
 ./canctl rx can0
+```
 
 ---
 
 ## Project Structure
 
+```
 ├── src/                # Source code
 │   ├── canctl.c        # Main CLI utility
 │   ├── can_ops.c       # CAN transmit/receive logic
@@ -65,6 +70,7 @@ sudo make install
 ├── include/            # Header files
 ├── Makefile            # Build system
 └── README.md           # Documentation
+```
 
 ---
 
@@ -73,4 +79,5 @@ sudo make install
 * Developed in **C** for embedded Linux
 * Built on the **SocketCAN framework**
 * Utilizes **Device Tree Overlays** for hardware configuration
-* Tested with **MCP2515 controllers over SPI** on Raspberry Pi and other embedded Linux boards
+* Tested with **MCP2515 controllers over SPI** on Raspberry Pi
+  
