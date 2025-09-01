@@ -30,6 +30,8 @@ int main(int argc, char* argv[]) {
     char* filter = NULL;
     char* filter_id_str = NULL;
     char* filter_mask_str = NULL;
+    char* bitrate_str = NULL;
+    long bitrate;
     long filter_id;
     long filter_mask;
     long interface_id;
@@ -47,10 +49,11 @@ int main(int argc, char* argv[]) {
         {"id", required_argument, NULL, 'I'},
         {"data", required_argument, NULL, 'd'},
         {"filter", required_argument, NULL, 'f'},
+        {"bitrate", required_argument, NULL, 'b'},
         {0, 0, 0, 0}
     };
 
-    while ((opt = getopt_long(argc, argv, "i:m:I:d:f:", cli_opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "i:m:I:d:f:b:", cli_opts, NULL)) != -1) {
 
         switch (opt) {
 
@@ -60,7 +63,8 @@ int main(int argc, char* argv[]) {
 
             case 'm':
                 interface_mode = optarg;
-                if (strcasecmp(interface_mode, "tx") != 0 && strcasecmp(interface_mode, "rx") != 0) {
+                if (strcasecmp(interface_mode, "tx") != 0 && strcasecmp(interface_mode, "rx") != 0 
+                    && strcasecmp(interface_mode, "up") != 0 && strcasecmp(interface_mode, "down") != 0) {
                     fprintf(stderr, "%s, is an invalid mode.\n", interface_mode);
                     fprintf(stderr, "Incorrect Mode Selected. Please Select: 'TX' or 'RX'\n");
                     exit(EXIT_FAILURE);
@@ -69,7 +73,7 @@ int main(int argc, char* argv[]) {
 
             case 'I':
                 interface_id = strtol(optarg, &endptr, 16);
-                if (errno != 0 && *endptr != '\0') {
+                if (errno != 0 || *endptr != '\0') {
                     perror("Conversion of ID was unsuccessful.\n");
                     exit(EXIT_FAILURE);
                 }
@@ -137,8 +141,19 @@ int main(int argc, char* argv[]) {
                 }
                 break;
 
+                case 'b':
+                bitrate_str = optarg;
+
+                errno = 0;
+                bitrate = strtol(optarg, &endptr, 10);
+                if (errno != 0 || *endptr != '\0') {
+                    perror("Error: Invalid value for bitrate.\n");
+                    exit(EXIT_FAILURE);
+                }
+                break;
+
             default:
-                fprintf(stderr, "Usage: %s -i <interface> -m <mode> -I <id> -d <data> -f <filter>\n", argv[0]);
+                fprintf(stderr, "Usage: %s -i <interface> -m <mode> -I <id> -d <data> -f <filter> -b <bitrate>\n", argv[0]);
                 exit(EXIT_FAILURE);
         }
     }
@@ -153,26 +168,60 @@ int main(int argc, char* argv[]) {
         exit(EXIT_FAILURE);
     }
 
-
-    int sockfd = init_can_socket(interface_name);
-    if (sockfd < 0) {
-        return EXIT_FAILURE;
-    }
-
-    if (strcasecmp(interface_mode, "tx") == 0){
-        do_tx(sockfd, interface_id, data, bytes_parsed);
-    }
-    else if (strcasecmp(interface_mode, "rx") == 0) {
-        if (filter != NULL) {
-            if (init_can_filters(sockfd, filter_id, filter_mask) != 0) {
-                close(sockfd);
-                return EXIT_FAILURE;
-            }
+    if (strcasecmp(interface_mode, "up") == 0) {
+        if (bitrate_str == NULL) {
+            fprintf(stderr, "Bitrate Value needed to bring up %s.\n", interface_name);
+            exit(EXIT_FAILURE);
         }
-        do_rx(sockfd, interface_name);
-    }
 
-    close(sockfd);
+        char command[256];
+        snprintf(command, sizeof(command), "sudo ip link set %s type can bitrate %ld up", interface_name, bitrate);
+
+        int ret = system(command); // Call the command only once
+        if (ret == -1) {
+            perror("system");
+            exit(EXIT_FAILURE);
+        } 
+        else if (ret != 0) {
+            fprintf(stderr, "Command '%s' failed with exit code %d.\n", command, ret);
+            exit(EXIT_FAILURE);
+        }
+    }
+    else if (strcasecmp(interface_mode, "down") == 0) {
+        char command[256];
+        snprintf(command, sizeof(command), "sudo ip link set %s down", interface_name);
+
+        int ret = system(command); // Call the command only once
+        if (ret == -1) {
+            perror("system");
+            exit(EXIT_FAILURE);
+        } 
+        else if (ret != 0) {
+            fprintf(stderr, "Command '%s' failed with exit code %d.\n", command, ret);
+            exit(EXIT_FAILURE);
+        }
+    }
+    else if (strcasecmp(interface_mode, "tx") == 0 || strcasecmp(interface_mode, "rx") == 0) {
+        int sockfd = init_can_socket(interface_name);
+        if (sockfd < 0) {
+            return EXIT_FAILURE;
+        }
+
+        if (strcasecmp(interface_mode, "tx") == 0){
+            do_tx(sockfd, interface_id, data, bytes_parsed);
+        }
+        else if (strcasecmp(interface_mode, "rx") == 0) {
+            if (filter != NULL) {
+                if (init_can_filters(sockfd, filter_id, filter_mask) != 0) {
+                    close(sockfd);
+                    return EXIT_FAILURE;
+                }
+            }
+            do_rx(sockfd, interface_name);
+        }
+
+        close(sockfd);
+    }
 
     return EXIT_SUCCESS;
 }
@@ -233,14 +282,6 @@ void do_rx(int sockfd, const char* ifname) {
             continue;
         }
 
-        printf("  ID: 0x%03X  [%d]  ", frame.can_id, frame.can_dlc);
-
-        for (int i = 0; i < frame.can_dlc; i++) {
-            printf("%02X ", frame.data[i]);
-        }
-        printf("\n");
-
-
         // Process control messages for timestamp
         struct timeval tv = {0}; // Default to zero
         for (struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg); cmsg != NULL; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
@@ -289,7 +330,7 @@ int init_can_socket(const char* interf_name){
     if (setsockopt(sockfd, SOL_SOCKET, SO_TIMESTAMPING, &z, sizeof(z)) == -1) {
         perror("setsockopt SO_TIMESTAMPING");
         close(sockfd);
-        return 1;
+        return -1;
     }
 
     printf("Socket has been successfully created and bound to interface: %s\n", interf_name);
